@@ -89,25 +89,30 @@ class SwiftStorage:
         return "/".join([format(i, "x") for i in UUID(uuid).fields])
 
     @staticmethod
-    def _sha256_uuid(in_file):
+    def _sha256_hex(in_file):
         spos = in_file.tell()
-        uuid = sha256(in_file.read()).hexdigest()[:32]
+        digest = sha256(in_file.read()).hexdigest()
         in_file.seek(spos)
-        return uuid
-    
+        return digest
+
+    @classmethod
+    def _sha256_uuid(cls, in_file):
+        return cls._sha256_hex(in_file)[:32]
 
     @catch_swift_error
     def register(self, md5_, sha=None):
         uuid = sha.split(":", 1)[-1][:32] if sha else uuid4().hex
         path = self._uuid_to_path(uuid)
+        headers = {
+            "X-Object-Meta-hash": md5_,
+            "If-None-Match": "*",
+            "Expect": "100-Continue",
+        }
+        if sha:
+            headers["X-Object-Meta-sha"] = sha
         try:
             etag = self.connection.put_object(
-                self.container, path, contents="",
-                headers={
-                    "X-Object-Meta-hash": md5_, 
-                    "If-None-Match": "*", 
-                    "Expect": "100-Continue"
-                },
+                self.container, path, contents="", headers=headers,
             )
             if not etag:
                 raise StorageUploadError("register failed: invalid etag for " + uuid)
@@ -136,6 +141,10 @@ class SwiftStorage:
             hash_ = key["x-object-meta-hash"]
             if compute_hash(in_file) != hash_[4:]:
                 raise HashInvalid(hash_)
+
+            sha_ = key.get("x-object-meta-sha")
+            if sha_ and self._sha256_hex(in_file) != sha_.split(":", 1)[-1]:
+                raise HashInvalid(sha_)
 
             if key["content-length"] != "0":
                 return uuid, "md5:" + key["etag"], content_type, filename
